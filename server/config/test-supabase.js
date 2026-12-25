@@ -1,33 +1,30 @@
-const path=require('path');//configure path
-require('dotenv').config({
-    path:path.resolve(__dirname,'../.env')
-}) // configure dotenv
+const path = require('path');
+require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
+const { createClient } = require('@supabase/supabase-js'); // import Supabase client
 
-const { createClient } = require('@supabase/supabase-js');//import supabse client
 const supabaseUrl = process.env.SUPABASE_URL;
 const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
-if(!supabaseUrl || !supabaseKey){
-    console.error('Supabase URL or Service Role Key is missing in environment variables.');
-    process.exit(1);
+if (!supabaseUrl || !supabaseKey) {
+  console.error('Supabase URL or Service Role Key is missing in environment variables.');
+  process.exit(1);
 }
 
-const supabase= createClient(supabaseUrl, supabaseKey);//Initialize supabase client
+const supabase = createClient(supabaseUrl, supabaseKey); // initialize Supabase client
 
-//test the connection
-async function testSupabase()
-{
-    try{
-        const {data,error}=await supabase.storage.listBuckets();//access the supabase stotage buckets
-        if(error)
-            throw error;
-        console.log('Supabase connection successful.', data);
-        console.log("storage buckets:", data.map(bucket=>bucket.name));
+// Test the connection
+async function testSupabase() {
+  try {
+    const { data, error } = await supabase.storage.listBuckets(); // access Supabase storage buckets
+    if (error) {
+      throw error;
     }
-    catch(error){
-        console.error("FAIL: Could not connect to Supabase:", error.message);
-        process.exit(1);
-    }
+    console.log('Supabase connection successful.');
+    console.log('Storage buckets:', data.map((bucket) => bucket.name));
+  } catch (error) {
+    console.error('FAIL: Could not connect to Supabase:', error.message);
+    process.exit(1);
+  }
 }
 
 testSupabase();
