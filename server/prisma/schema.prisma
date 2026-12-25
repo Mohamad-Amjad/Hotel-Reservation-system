@@ -1,0 +1,479 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+enum UserRole {
+  GUEST
+  RECEPTIONIST
+  ADMIN
+}
+
+enum CleaningStatus {
+  CLEAN
+  DIRTY
+  INSPECTING
+  OUT_OF_SERVICE
+}
+
+enum RateType {
+  BASE
+  WEEKEND
+  SEASONAL
+}
+
+enum BookingSource {
+  ONLINE
+  WALK_IN
+  PHONE
+}
+
+enum BookingStatus {
+  HELD
+  CONFIRMED
+  CHECKED_IN
+  CHECKED_OUT
+  CANCELLED
+  EXPIRED
+  NO_SHOW
+}
+
+enum PaymentMethod {
+  STRIPE_CARD
+  CASH
+  POS_CARD
+  BANK_TRANSFER
+}
+
+enum PaymentStatus {
+  INITIATED
+  PENDING
+  SUCCEEDED
+  FAILED
+  EXPIRED
+}
+
+enum RefundStatus {
+  PENDING
+  SUCCEEDED
+  FAILED
+}
+
+enum WebhookEventStatus {
+  RECEIVED
+  PROCESSED
+  FAILED
+  IGNORED
+}
+
+enum ChargeCategory {
+  ROOM_SERVICE
+  MINIBAR
+  LAUNDRY
+  SPA
+  PARKING
+  LATE_CHECKOUT
+  DAMAGE
+  NO_SHOW_FEE
+  OTHER
+}
+
+enum NotificationChannel {
+  EMAIL
+  IN_APP
+}
+
+enum NotificationType {
+  BOOKING_CONFIRMED
+  BOOKING_CANCELLED
+  BOOKING_MODIFIED
+  HOLD_EXPIRED
+  PAYMENT_REFUNDED
+  ARRIVAL_REMINDER
+  CHECK_IN
+  CHECK_OUT
+  NO_SHOW
+  STAFF_ALERT
+}
+
+enum NotificationStatus {
+  QUEUED
+  PROCESSING
+  SENT
+  FAILED
+  DEAD_LETTER
+}
+
+// ---------------------------------------------------------------------------
+// 1. Auth & Users
+// ---------------------------------------------------------------------------
+
+model User {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  passwordHash String   @map("password_hash")
+  fullName     String   @map("full_name")
+  phone        String?
+  role         UserRole @default(GUEST)
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  refreshTokens        RefreshToken[]
+  bookings             Booking[]              @relation("GuestBookings")
+  createdBookings      Booking[]              @relation("CreatedBookings")
+  bookingStatusChanges BookingStatusHistory[]
+  recordedPayments     Payment[]
+  initiatedRefunds     Refund[]
+  addedCharges         Charge[]
+  notifications        Notification[]
+  auditLogs            AuditLog[]
+
+  @@map("users")
+}
+
+model RefreshToken {
+  id                String    @id @default(uuid())
+  userId            String    @map("user_id")
+  tokenHash         String    @unique @map("token_hash")
+  familyId          String    @map("family_id")
+  expiresAt         DateTime  @map("expires_at")
+  revokedAt         DateTime? @map("revoked_at")
+  replacedByTokenId String?   @map("replaced_by_token_id")
+  createdAt         DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([familyId])
+  @@index([expiresAt])
+  @@map("refresh_tokens")
+}
+
+// ---------------------------------------------------------------------------
+// 2. Rooms & Pricing
+// ---------------------------------------------------------------------------
+
+model RoomType {
+  id               String   @id @default(uuid())
+  name             String   @unique
+  slug             String   @unique
+  description      String?
+  maxOccupancy     Int      @map("max_occupancy")
+  bedConfiguration String?  @map("bed_configuration")
+  sizeSqm          Decimal? @map("size_sqm") @db.Decimal(6, 2)
+  basePrice        Decimal  @map("base_price") @db.Decimal(10, 2)
+  isActive         Boolean  @default(true) @map("is_active")
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  rooms     Room[]
+  amenities RoomTypeAmenity[]
+  photos    RoomPhoto[]
+  rates     Rate[]
+
+  @@map("room_types")
+}
+
+model Room {
+  id             String         @id @default(uuid())
+  roomNumber     String         @unique @map("room_number")
+  floor          Int?
+  roomTypeId     String         @map("room_type_id")
+  cleaningStatus CleaningStatus @default(CLEAN) @map("cleaning_status")
+  isActive       Boolean        @default(true) @map("is_active")
+  notes          String?
+  createdAt      DateTime       @default(now()) @map("created_at")
+  updatedAt      DateTime       @updatedAt @map("updated_at")
+
+  roomType RoomType    @relation(fields: [roomTypeId], references: [id])
+  photos   RoomPhoto[]
+  bookings Booking[]
+
+  @@index([roomTypeId, isActive])
+  @@index([cleaningStatus])
+  @@map("rooms")
+}
+
+model Amenity {
+  id          String   @id @default(uuid())
+  name        String   @unique
+  icon        String?
+  description String?
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  roomTypes RoomTypeAmenity[]
+
+  @@map("amenities")
+}
+
+model RoomTypeAmenity {
+  roomTypeId String @map("room_type_id")
+  amenityId  String @map("amenity_id")
+
+  roomType RoomType @relation(fields: [roomTypeId], references: [id], onDelete: Cascade)
+  amenity  Amenity  @relation(fields: [amenityId], references: [id], onDelete: Cascade)
+
+  @@id([roomTypeId, amenityId])
+  @@map("room_type_amenities")
+}
+
+model RoomPhoto {
+  id          String   @id @default(uuid())
+  roomId      String?  @map("room_id")
+  roomTypeId  String?  @map("room_type_id")
+  storagePath String   @map("storage_path")
+  url         String
+  caption     String?
+  sortOrder   Int      @default(0) @map("sort_order")
+  isPrimary   Boolean  @default(false) @map("is_primary")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  room     Room?     @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  roomType RoomType? @relation(fields: [roomTypeId], references: [id], onDelete: Cascade)
+
+  @@index([roomId, sortOrder])
+  @@index([roomTypeId, sortOrder])
+  @@map("room_photos")
+}
+
+model Rate {
+  id                         String    @id @default(uuid())
+  roomTypeId                 String    @map("room_type_id")
+  name                       String
+  rateType                   RateType  @map("rate_type")
+  pricePerNight              Decimal   @map("price_per_night") @db.Decimal(10, 2)
+  startDate                  DateTime? @map("start_date") @db.Date
+  endDate                    DateTime? @map("end_date") @db.Date
+  daysOfWeek                 Int[]     @default([]) @map("days_of_week")
+  taxRatePercent             Decimal   @default(0) @map("tax_rate_percent") @db.Decimal(5, 2)
+  freeCancellationHours      Int       @default(48) @map("free_cancellation_hours")
+  cancellationPenaltyPercent Decimal   @default(0) @map("cancellation_penalty_percent") @db.Decimal(5, 2)
+  noShowFeePercent           Decimal   @default(100) @map("no_show_fee_percent") @db.Decimal(5, 2)
+  priority                   Int       @default(0)
+  isActive                   Boolean   @default(true) @map("is_active")
+  createdAt                  DateTime  @default(now()) @map("created_at")
+  updatedAt                  DateTime  @updatedAt @map("updated_at")
+
+  roomType RoomType @relation(fields: [roomTypeId], references: [id], onDelete: Cascade)
+
+  @@index([roomTypeId, rateType, isActive])
+  @@index([startDate, endDate])
+  @@map("rates")
+}
+
+// ---------------------------------------------------------------------------
+// 3. Bookings & Stays
+// ---------------------------------------------------------------------------
+
+model Booking {
+  id                    String        @id @default(uuid())
+  bookingCode           String        @unique @map("booking_code")
+  guestId               String        @map("guest_id")
+  createdByUserId       String?       @map("created_by_user_id")
+  roomId                String        @map("room_id")
+  source                BookingSource @default(ONLINE)
+  checkIn               DateTime      @map("check_in") @db.Date
+  checkOut              DateTime      @map("check_out") @db.Date
+  guestsCount           Int           @default(1) @map("guests_count")
+  status                BookingStatus @default(HELD)
+  holdExpiresAt         DateTime?     @map("hold_expires_at")
+  checkedInAt           DateTime?     @map("checked_in_at")
+  checkedOutAt          DateTime?     @map("checked_out_at")
+  cancelledAt           DateTime?     @map("cancelled_at")
+  cancellationReason    String?       @map("cancellation_reason")
+  specialRequests       String?       @map("special_requests")
+  nightlyPricesSnapshot Json          @map("nightly_prices_snapshot")
+  taxRateSnapshot       Decimal       @map("tax_rate_snapshot") @db.Decimal(5, 2)
+  refundPolicySnapshot  Json?         @map("refund_policy_snapshot")
+  roomSubtotal          Decimal       @map("room_subtotal") @db.Decimal(10, 2)
+  taxAmount             Decimal       @map("tax_amount") @db.Decimal(10, 2)
+  totalAmount           Decimal       @map("total_amount") @db.Decimal(10, 2)
+  currency              String        @default("USD")
+  createdAt             DateTime      @default(now()) @map("created_at")
+  updatedAt             DateTime      @updatedAt @map("updated_at")
+
+  guest         User  @relation("GuestBookings", fields: [guestId], references: [id])
+  createdByUser User? @relation("CreatedBookings", fields: [createdByUserId], references: [id])
+  room          Room  @relation(fields: [roomId], references: [id])
+
+  statusHistory BookingStatusHistory[]
+  payments      Payment[]
+  refunds       Refund[]
+  charges       Charge[]
+  notifications Notification[]
+
+  @@index([guestId])
+  @@index([roomId, checkIn, checkOut])
+  @@index([status, holdExpiresAt])
+  @@index([checkIn, status])
+  @@map("bookings")
+}
+
+model BookingStatusHistory {
+  id              String         @id @default(uuid())
+  bookingId       String         @map("booking_id")
+  fromStatus      BookingStatus? @map("from_status")
+  toStatus        BookingStatus  @map("to_status")
+  changedByUserId String?        @map("changed_by_user_id")
+  reason          String?
+  createdAt       DateTime       @default(now()) @map("created_at")
+
+  booking       Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  changedByUser User?   @relation(fields: [changedByUserId], references: [id])
+
+  @@index([bookingId, createdAt])
+  @@map("booking_status_history")
+}
+
+model Charge {
+  id            String         @id @default(uuid())
+  bookingId     String         @map("booking_id")
+  addedByUserId String         @map("added_by_user_id")
+  description   String
+  category      ChargeCategory @default(OTHER)
+  quantity      Int            @default(1)
+  unitPrice     Decimal        @map("unit_price") @db.Decimal(10, 2)
+  amount        Decimal        @db.Decimal(10, 2)
+  incurredAt    DateTime       @default(now()) @map("incurred_at")
+  createdAt     DateTime       @default(now()) @map("created_at")
+
+  booking     Booking @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  addedByUser User    @relation(fields: [addedByUserId], references: [id])
+
+  @@index([bookingId])
+  @@map("charges")
+}
+
+// ---------------------------------------------------------------------------
+// 4. Payments, Refunds & Webhooks
+// ---------------------------------------------------------------------------
+
+model Payment {
+  id                      String        @id @default(uuid())
+  bookingId               String        @map("booking_id")
+  recordedByUserId        String?       @map("recorded_by_user_id")
+  method                  PaymentMethod
+  status                  PaymentStatus @default(INITIATED)
+  amount                  Decimal       @db.Decimal(10, 2)
+  currency                String        @default("USD")
+  stripeCheckoutSessionId String?       @unique @map("stripe_checkout_session_id")
+  stripePaymentIntentId   String?       @unique @map("stripe_payment_intent_id")
+  providerReference       String?       @map("provider_reference")
+  paidAt                  DateTime?     @map("paid_at")
+  createdAt               DateTime      @default(now()) @map("created_at")
+  updatedAt               DateTime      @updatedAt @map("updated_at")
+
+  booking        Booking        @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  recordedByUser User?          @relation(fields: [recordedByUserId], references: [id])
+  refunds        Refund[]
+  webhookEvents  WebhookEvent[]
+
+  @@index([bookingId, status])
+  @@map("payments")
+}
+
+model Refund {
+  id                String       @id @default(uuid())
+  bookingId         String       @map("booking_id")
+  paymentId         String       @map("payment_id")
+  initiatedByUserId String?      @map("initiated_by_user_id")
+  amount            Decimal      @db.Decimal(10, 2)
+  currency          String       @default("USD")
+  status            RefundStatus @default(PENDING)
+  reason            String?
+  stripeRefundId    String?      @unique @map("stripe_refund_id")
+  processedAt       DateTime?    @map("processed_at")
+  createdAt         DateTime     @default(now()) @map("created_at")
+  updatedAt         DateTime     @updatedAt @map("updated_at")
+
+  booking         Booking @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  payment         Payment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  initiatedByUser User?   @relation(fields: [initiatedByUserId], references: [id])
+
+  @@index([bookingId])
+  @@index([paymentId])
+  @@map("refunds")
+}
+
+model WebhookEvent {
+  id           String             @id @default(uuid())
+  provider     String             @default("stripe")
+  eventId      String             @unique @map("event_id")
+  eventType    String             @map("event_type")
+  status       WebhookEventStatus @default(RECEIVED)
+  payload      Json
+  paymentId    String?            @map("payment_id")
+  errorMessage String?            @map("error_message")
+  receivedAt   DateTime           @default(now()) @map("received_at")
+  processedAt  DateTime?          @map("processed_at")
+
+  payment Payment? @relation(fields: [paymentId], references: [id])
+
+  @@index([provider, status])
+  @@map("webhook_events")
+}
+
+// ---------------------------------------------------------------------------
+// 5. Notifications & Audit Logging
+// ---------------------------------------------------------------------------
+
+model Notification {
+  id             String              @id @default(uuid())
+  userId         String?             @map("user_id")
+  bookingId      String?             @map("booking_id")
+  channel        NotificationChannel @default(EMAIL)
+  type           NotificationType
+  recipientEmail String?             @map("recipient_email")
+  subject        String
+  body           String
+  metadata       Json?
+  status         NotificationStatus  @default(QUEUED)
+  attempts       Int                 @default(0)
+  maxAttempts    Int                 @default(5) @map("max_attempts")
+  nextRetryAt    DateTime?           @map("next_retry_at")
+  sentAt         DateTime?           @map("sent_at")
+  lastError      String?             @map("last_error")
+  isRead         Boolean             @default(false) @map("is_read")
+  createdAt      DateTime            @default(now()) @map("created_at")
+  updatedAt      DateTime            @updatedAt @map("updated_at")
+
+  user    User?    @relation(fields: [userId], references: [id])
+  booking Booking? @relation(fields: [bookingId], references: [id])
+
+  @@index([status, nextRetryAt])
+  @@index([userId, isRead])
+  @@index([bookingId])
+  @@map("notifications")
+}
+
+model AuditLog {
+  id          String   @id @default(uuid())
+  actorUserId String?  @map("actor_user_id")
+  action      String
+  entityType  String   @map("entity_type")
+  entityId    String   @map("entity_id")
+  beforeData  Json?    @map("before_data")
+  afterData   Json?    @map("after_data")
+  ipAddress   String?  @map("ip_address")
+  userAgent   String?  @map("user_agent")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  actorUser User? @relation(fields: [actorUserId], references: [id])
+
+  @@index([entityType, entityId])
+  @@index([actorUserId, createdAt])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
