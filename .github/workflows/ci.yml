@@ -1,0 +1,195 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main, dev]
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  client-ci:
+    name: Client Lint & Build
+    runs-on: ubuntu-latest
+    env:
+      VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'http://localhost:4000/api/v1' }}
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint frontend
+        run: npm run lint
+
+      - name: Build frontend
+        run: npm run build
+
+  server-ci:
+    name: Server Migrations, DB Constraints & Tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: hotel_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d hotel_test"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/hotel_test?schema=public
+      DIRECT_URL: postgresql://postgres:postgres@localhost:5432/hotel_test?schema=public
+      NODE_ENV: test
+      PORT: '4000'
+      FRONTEND_URL: 'http://localhost:5173'
+      SUPABASE_URL: ${{ vars.SUPABASE_URL || 'https://placeholder.supabase.co' }}
+      SUPABASE_ANON_KEY: 'ci-test-anon-key'
+      SUPABASE_SERVICE_ROLE_KEY: 'ci-test-service-role-key'
+      JWT_ACCESS_SECRET: 'ci-test-jwt-access-secret-placeholder-32chars'
+      JWT_REFRESH_SECRET: 'ci-test-jwt-refresh-secret-placeholder-32chars'
+      BOOKING_HOLD_MINUTES: '10'
+      HOTEL_TIMEZONE: ${{ vars.HOTEL_TIMEZONE || 'Asia/Colombo' }}
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint backend (if configured)
+        run: npm run lint --if-present
+
+      - name: Validate Prisma schema
+        run: npx prisma validate
+
+      - name: Apply Prisma migrations to CI PostgreSQL
+        run: npx prisma migrate deploy
+
+      - name: Verify migration status
+        run: npx prisma migrate status
+
+      - name: Generate Prisma client
+        run: npx prisma generate
+
+      - name: Verify DB tables and booking constraints
+        run: node scripts/verify-db-constraints.js
+
+      - name: Smoke-test Prisma client connection
+        shell: bash
+        run: |
+          node <<'EOF'
+          const prisma = require('./config/prisma');
+          prisma.$queryRaw`SELECT 1 AS ok`
+            .then((rows) => {
+              console.log('PRISMA CI OK:', rows);
+              return prisma.close();
+            })
+            .catch((err) => {
+              console.error('PRISMA CI FAIL:', err);
+              process.exit(1);
+            });
+          EOF
+
+      - name: Run automated backend tests (if configured)
+        run: npm run test:ci --if-present
+
+  e2e-ci:
+    name: Playwright E2E
+    runs-on: ubuntu-latest
+    needs: [client-ci, server-ci]
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check for Playwright config
+        id: check
+        shell: bash
+        run: |
+          if [ -f playwright.config.ts ] || [ -f playwright.config.js ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Playwright config not found yet; skipping E2E until Phase 8."
+          fi
+
+      - name: Setup Node.js
+        if: steps.check.outputs.exists == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      - name: Install dependencies
+        if: steps.check.outputs.exists == 'true'
+        run: npm ci
+
+      - name: Install Playwright Firefox browser
+        if: steps.check.outputs.exists == 'true'
+        run: npx playwright install --with-deps firefox
+
+      - name: Run Playwright tests
+        if: steps.check.outputs.exists == 'true'
+        run: npx playwright test
+
+      - name: Upload Playwright report on failure
+        if: failure() && steps.check.outputs.exists == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: client/playwright-report
+          retention-days: 7
+
+  ci-gate:
+    name: CI Gate
+    runs-on: ubuntu-latest
+    needs: [client-ci, server-ci, e2e-ci]
+    if: always()
+    steps:
+      - name: Verify all CI jobs succeeded
+        shell: bash
+        run: |
+          echo "client-ci: ${{ needs.client-ci.result }}"
+          echo "server-ci: ${{ needs.server-ci.result }}"
+          echo "e2e-ci: ${{ needs.e2e-ci.result }}"
+          if [[ "${{ needs.client-ci.result }}" != "success" || "${{ needs.server-ci.result }}" != "success" || "${{ needs.e2e-ci.result }}" != "success" ]]; then
+            echo "::error::One or more required CI checks failed."
+            exit 1
+          fi

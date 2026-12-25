@@ -35,5 +35,10 @@ Thumbs.db
 !.vscode/extensions.json
 .idea/
 
-#supabase production certificate
-server/certs
+# Prisma generated client
+/server/src/generated/prisma/
+
+# Local certificates and private keys
+/server/certs/
+*.pem
+*.key

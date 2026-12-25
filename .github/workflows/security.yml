@@ -1,0 +1,61 @@
+name: Security
+
+on:
+  schedule:
+    - cron: '0 3 * * 1'
+  pull_request:
+    paths:
+      - '**/package-lock.json'
+      - '**/.env*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  secret-hygiene:
+    name: Secret & Env Hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check no .env secrets or private keys are tracked
+        shell: bash
+        run: |
+          BAD_ENV=$(git ls-files | grep -E '(^|/)\.env(\..+)?$' | grep -vE '\.env\.example$' || true)
+          if [ -n "$BAD_ENV" ]; then
+            echo "::error::Tracked .env secret file(s) detected:"
+            echo "$BAD_ENV"
+            exit 1
+          fi
+
+          BAD_KEYS=$(git ls-files | grep -E '\.(pem|key)$' | grep -vE '(^|/)certs/' || true)
+          if [ -n "$BAD_KEYS" ]; then
+            echo "::error::Tracked private key file(s) detected:"
+            echo "$BAD_KEYS"
+            exit 1
+          fi
+
+          echo "PASS: No tracked .env secret files or private keys found."
+
+  dependency-audit:
+    name: Dependency Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Audit server production dependencies
+        working-directory: server
+        continue-on-error: true
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Audit client production dependencies
+        working-directory: client
+        run: npm audit --omit=dev --audit-level=high
