@@ -127,6 +127,22 @@ jobs:
       - name: Run automated backend tests (if configured)
         run: npm run test:ci --if-present
 
+  nginx-ci:
+    name: Nginx Config Validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate Nginx configuration (nginx -t)
+        run: |
+          docker run --rm \
+            --add-host=server:127.0.0.1 \
+            -v "${{ github.workspace }}/nginx/nginx.conf:/etc/nginx/nginx.conf:ro" \
+            -v "${{ github.workspace }}/nginx/conf.d:/etc/nginx/conf.d:ro" \
+            nginxinc/nginx-unprivileged:1.27-alpine \
+            nginx -t
+
   e2e-ci:
     name: Playwright E2E
     runs-on: ubuntu-latest
@@ -180,7 +196,7 @@ jobs:
   ci-gate:
     name: CI Gate
     runs-on: ubuntu-latest
-    needs: [client-ci, server-ci, e2e-ci]
+    needs: [client-ci, server-ci, nginx-ci, e2e-ci]
     if: always()
     steps:
       - name: Verify all CI jobs succeeded
@@ -188,8 +204,9 @@ jobs:
         run: |
           echo "client-ci: ${{ needs.client-ci.result }}"
           echo "server-ci: ${{ needs.server-ci.result }}"
+          echo "nginx-ci: ${{ needs.nginx-ci.result }}"
           echo "e2e-ci: ${{ needs.e2e-ci.result }}"
-          if [[ "${{ needs.client-ci.result }}" != "success" || "${{ needs.server-ci.result }}" != "success" || "${{ needs.e2e-ci.result }}" != "success" ]]; then
+          if [[ "${{ needs.client-ci.result }}" != "success" || "${{ needs.server-ci.result }}" != "success" || "${{ needs.nginx-ci.result }}" != "success" || "${{ needs.e2e-ci.result }}" != "success" ]]; then
             echo "::error::One or more required CI checks failed."
             exit 1
           fi
